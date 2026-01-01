@@ -1,20 +1,20 @@
 import streamlit as st
 import pandas as pd
-from tqdm import tqdm
+import io
 
-st.set_page_config(page_title="仓库先进先出分配系统", layout="wide")
+# 设置网页标题
+st.set_page_config(page_title="FIFO库存分配工具", layout="wide")
 
-st.title("📦 仓库出库分配系统 (FIFO)")
-st.write("上传您的 Excel 文件，系统将自动计算分配结果。")
+st.title("📦 仓库先进先出 (FIFO) 自动分配系统")
 
-# 侧边栏配置列名（防止以后列名又变了）
+# --- 侧边栏配置 ---
 with st.sidebar:
-    st.header("列名配置")
-    inv_key = st.text_input("库存表匹配列", "日期-SKU")
-    ord_key = st.text_input("订单表匹配列", "日-SKU")
+    st.header("⚙️ 列名配置")
+    inv_key = st.text_input("库存表SKU列名", "日期-SKU")
+    ord_key = st.text_input("订单表SKU列名", "日-SKU")
+    order_qty_col = st.text_input("需求量列名", "出库量")
 
-# 1. 文件上传
-uploaded_file = st.file_file("选择 Excel 文件", type=["xlsx"])
+uploaded_file = st.file_uploader("请上传 Excel 文件", type=["xlsx"])
 
 if uploaded_file:
     try:
@@ -22,38 +22,66 @@ if uploaded_file:
         df_inv = pd.read_excel(uploaded_file, sheet_name='库存表')
         df_ord = pd.read_excel(uploaded_file, sheet_name='订单表')
 
-        # 清洗
+        # 清洗列名空格
         df_inv.columns = [str(c).strip() for c in df_inv.columns]
         df_ord.columns = [str(c).strip() for c in df_ord.columns]
 
-        # 核心分配逻辑 (与你之前的逻辑一致)
-        if st.button("开始计算分配"):
-            inventory_dict = df_inv.set_index(inv_key).to_dict('index')
-            results = []
+        if st.button("🚀 开始执行分配"):
+            # 定义库存相关列
+            inv_qty_1, inv_area_1 = '拣选面库存数量-个', '拣选面库存区域'
+            inv_qty_2, inv_area_2 = '当日拣选面补入数量-个', '最终出库区域2'
 
+            # 构建库存字典
+            df_inv[inv_key] = df_inv[inv_key].astype(str).str.strip()
+            inventory_dict = df_inv.set_index(inv_key).to_dict('index')
+
+            results = []
+            # 使用 Streamlit 自带进度条替代 tqdm
             progress_bar = st.progress(0)
+            total_rows = len(df_ord)
+
             for idx, row in df_ord.iterrows():
                 sku = str(row[ord_key]).strip()
-                needed = row['出库量']
-                # ... (此处插入之前的分配逻辑代码) ...
-                # 示例简写
-                res = {'出库区域1': "2M2", '出库数量1': needed, '状态': '已完成'}
+                needed = row[order_qty_col]
+                res = {'出库区域1': "", '出库数量1': 0, '出库区域2': "", '出库数量2': 0, '状态': '已完成'}
+
+                if sku in inventory_dict:
+                    inv = inventory_dict[sku]
+                    # 区域1分配
+                    if inv[inv_qty_1] > 0 and needed > 0:
+                        take = min(inv[inv_qty_1], needed)
+                        res['出库区域1'], res['出库数量1'] = inv[inv_area_1], take
+                        inv[inv_qty_1] -= take
+                        needed -= take
+                    # 区域2分配
+                    if inv[inv_qty_2] > 0 and needed > 0:
+                        take = min(inv[inv_qty_2], needed)
+                        res['出库区域2'], res['出库数量2'] = inv[inv_area_2], take
+                        inv[inv_qty_2] -= take
+                        needed -= take
+                    if needed > 0: res['状态'] = f"库存不足(缺{needed})"
+                else:
+                    res['状态'] = "SKU未找到"
+                
                 results.append(res)
-                progress_bar.progress((idx + 1) / len(df_ord))
+                # 更新进度条
+                progress_bar.progress((idx + 1) / total_rows)
 
-            df_res = pd.concat([df_ord, pd.DataFrame(results)], axis=1)
+            # 合并并展示结果
+            df_final = pd.concat([df_ord, pd.DataFrame(results)], axis=1)
+            st.success("✅ 分配完毕！")
+            st.dataframe(df_final.head(50)) 
 
-            st.success("✅ 分配完成！")
-            st.dataframe(df_res.head())  # 预览前几行
-
-            # 3. 提供下载
-            output_file = df_res.to_excel(index=False, engine='openpyxl')
+            # 生成下载文件
+            output = io.BytesIO()
+            with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                df_final.to_excel(writer, index=False)
+            
             st.download_button(
-                label="📥 下载分配结果",
-                data=output_file,
-                file_name="分配结果.xlsx",
+                label="📥 点击下载分配结果表格",
+                data=output.getvalue(),
+                file_name="FIFO分配结果.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
-
     except Exception as e:
-        st.error(f"发生错误: {e}")
+        st.error(f"❌ 运行失败: {e}")
